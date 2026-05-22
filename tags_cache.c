@@ -925,7 +925,12 @@ static void db_err_cb (const DB_ENV *unused ATTR_UNUSED, const char *errpfx,
 #endif
 
 #if defined(HAVE_DB_H) && !defined(NDEBUG)
+#if DB_VERSION_MAJOR >= 18
+static void db_msg_cb (const DB_ENV *unused ATTR_UNUSED,
+                       const char *prefix ATTR_UNUSED, const char *msg)
+#else
 static void db_msg_cb (const DB_ENV *unused ATTR_UNUSED, const char *msg)
+#endif
 {
 	assert (msg);
 
