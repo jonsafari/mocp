@@ -17,19 +17,33 @@ To hear sound, you also need a JACK daemon (see "Running with audio" below).
 
 ## What's different from Linux
 
-There are three things that don't work out of the box.
+There are three things that don't work out of the box upstream — all patched
+in this branch.
 
-### 1. The FFmpeg decoder plugin is disabled
+### 1. The FFmpeg decoder plugin was broken against FFmpeg 5+
 
-`decoder_plugins/ffmpeg/ffmpeg.c` was written against the FFmpeg 3.x API.
-Homebrew ships FFmpeg 8.x, which has removed `avcodec_register_all`,
-`av_register_all`, `av_lockmgr_register`, `AV_CODEC_CAP_TRUNCATED`, the
-single-argument form of `avcodec_alloc_context3`, and more. Porting it is a
-separate project, so `./configure` is invoked with `--without-ffmpeg`.
+`decoder_plugins/ffmpeg/ffmpeg.c` was written against the FFmpeg 3.x API. The
+2.6-alpha3 source already carried partial fixes (for the `codecpar` /
+`avcodec_send_packet` migrations), but several pieces still didn't compile
+against FFmpeg 8.x:
 
-Available decoders without FFmpeg: **flac, vorbis (ogg), sndfile (wav/aiff/...),
-speex**. This covers a lot of music but skips AAC/Opus/MP4/WMA. Add libmad for
-mp3 if you need it (`brew install mad`, then drop `--without-mp3` and reconfigure).
+- `<libavformat/avformat.h>` no longer transitively defines
+  `LIBAVCODEC_VERSION_INT` or `AVCodecContext`, so every version-gated `#if`
+  in the file silently evaluated as "ancient libav" and pulled in code that
+  uses removed APIs.
+- `av_get_channel_layout_nb_channels()` / `AVCodecContext.channels` /
+  `channel_layout` / `request_channel_layout` were removed in FFmpeg 7;
+  replaced by the `AVChannelLayout` struct introduced in 5.1.
+- `AV_CODEC_CAP_TRUNCATED` / `AV_CODEC_FLAG_TRUNCATED` were removed in 5.0
+  (truncated mode is gone).
+- `AVStream.cur_dts` became private in 5.x.
+- `avcodec_find_decoder` / `av_probe_input_format` / `av_guess_format`
+  return `const` in 5.x.
+
+This branch contains the port — all of the above are fixed with version
+guards on `LIBAVCODEC_VERSION_INT`, so the file still builds against
+FFmpeg 4.x as well. The full codec set (mp3, aac, opus, wma, ape, ...) is
+available out of the box.
 
 ### 2. The AX_PTHREAD configure probe needs a warning relaxed
 

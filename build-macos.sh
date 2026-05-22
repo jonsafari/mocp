@@ -8,9 +8,8 @@
 #      the AX_PTHREAD probe (which fails under -Wextra -Werror on clang).
 #   4. Builds.
 #
-# The ffmpeg decoder plugin is disabled: its source targets the FFmpeg 3.x API,
-# which is incompatible with the FFmpeg 8.x Homebrew ships. The remaining
-# decoders (flac, vorbis, sndfile, speex) cover ogg/flac/wav/speex playback.
+# The ffmpeg decoder plugin has been ported to FFmpeg 8.x in this branch, so
+# the full codec set (mp3, aac, opus, wma, ...) is available.
 #
 # The only audio backend that builds on macOS is JACK. To actually hear audio,
 # run a JACK daemon bridged to CoreAudio (see README-MACOS.md).
@@ -23,6 +22,7 @@ REQUIRED_FORMULAE=(
   autoconf automake libtool pkg-config gettext
   berkeley-db popt libid3tag libiconv ncurses
   flac libvorbis libsndfile speex libsamplerate
+  ffmpeg
   jack
 )
 
@@ -47,10 +47,9 @@ export CFLAGS="${CFLAGS:--g -O2} -Wno-error=unused-but-set-parameter"
 
 PREFIX="${PREFIX:-$HOME/.local}"
 
-echo "==> Configuring (prefix=$PREFIX, ffmpeg disabled)"
+echo "==> Configuring (prefix=$PREFIX)"
 ./configure \
   --prefix="$PREFIX" \
-  --without-ffmpeg \
   --with-libiconv-prefix="$ICONV"
 
 JOBS="${JOBS:-$(sysctl -n hw.ncpu)}"
