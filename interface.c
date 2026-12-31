@@ -2785,7 +2785,7 @@ static void make_theme_menu ()
 	iface_switch_to_theme_menu ();
 
 	if (add_themes_to_menu (create_file_name ("themes"),
-	                        SYSTEM_THEMES_DIR) == 0) {
+	                        system_themes_dir ()) == 0) {
 		if (!cwd[0])
 			enter_first_dir (); /* we were at the playlist from the startup */
 		else

@@ -39,6 +39,7 @@ autoreconf -if
 make -j 2
 sudo make install
 ```
+Or run `tools/make-appimage.sh` to build a single-file AppImage without installing anything.
 
 Keyboard Shortcuts
 ------------------
@@ -102,7 +103,7 @@ buffer in a separate thread.  The transition between files is gapless, because
 the next file to be played is precached while the current file is playing.
 
 Supported file formats are: MP3, Ogg Vorbis, FLAC, Musepack (mpc), Speex, Opus,
-WAVE, those supported by FFmpeg/LibAV (e.g., WMA, RealAudio, AAC, MP4), AIFF,
+WAVE, those supported by FFmpeg (e.g., WMA, RealAudio, AAC, MP4), AIFF,
 AU, SVX, Sphere Nist WAV, IRCAM SF, Creative VOC, SID, wavpack, MIDI and
 modplug.
 
@@ -113,7 +114,7 @@ Other features:
   - Menu searching (playlist or directory) like M-s in Midnight Commander
   - The way MOC creates titles from tags is configurable
   - Optional character set conversion for file tags using iconv()
-  - OSS, ALSA, SNDIO and JACK output
+  - OSS, ALSA, SNDIO, JACK and PipeWire output
   - User defined keys
   - Cache for files' tags
 
@@ -167,8 +168,7 @@ provide the libraries needed to support them:
     - libspeex version 1.0 (http://www.speex.org/), and
     - libogg version 1.0 (http://www.xiph.org/ogg/)
   - WMA, RealAudio (.ra), MP4
-    - FFmpeg version 0.7 (http://www.ffmpeg.org/), or
-    - LibAV version 0.7 (http://www.libav.org/)
+    - FFmpeg version 5.1 (https://ffmpeg.org/)
   - WAVE, AU, AIFF, SVX, SPH, IRC, VOC - libsndfile version 1.0 (http://www.mega-nerd.com/libsndfile/)
   - wavpack - libwavpack version 4.31 (http://www.wavpack.com/)
 
@@ -178,11 +178,12 @@ more of the following:
   - ALSA - alsa-lib version 1.0.11 (http://www.alsa-project.org/)
   - OSS - the OSS libraries (http://www.opensound.com/)
   - BSD's SNDIO - SNDIO libraries
+  - PipeWire - libpipewire version 0.3.50 (https://pipewire.org/)
   - JACK low-latency audio server - JACK version 0.4 (http://jackit.sourceforge.net/)
 
 For network streams:
 
-  - libcurl version 7.15.1 (http://curl.haxx.se/)
+  - libcurl version 7.28.0 (http://curl.haxx.se/)
 
 For resampling (playing files with sample rate not supported by your
 hardware):

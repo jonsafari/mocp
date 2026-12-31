@@ -71,6 +71,8 @@ EXTRA_mocp_SOURCES = \
 		     null_out.h \
 		     sndio_out.c \
 		     sndio_out.h \
+		     pipewire_out.c \
+		     pipewire_out.h \
 		     oss.c \
 		     oss.h \
 		     alsa.c \
@@ -87,8 +89,10 @@ EXTRA_DIST = README_equalizer mocp.1 THANKS keymap.example Doxyfile \
 	         doxy_pages/decoder_api.doxy doxy_pages/main_page.doxy \
 	         doxy_pages/sound_output_driver_api.doxy
 EXTRA_DIST += @EXTRA_DISTS@
-EXTRA_DIST += tools/README tools/md5check.sh tools/maketests.sh
+EXTRA_DIST += tools/README tools/md5check.sh tools/maketests.sh \
+	      tools/make-appimage.sh
 noinst_DATA = tools/README
-noinst_SCRIPTS = tools/md5check.sh tools/maketests.sh
+noinst_SCRIPTS = tools/md5check.sh tools/maketests.sh \
+	      tools/make-appimage.sh
 
 doc_DATA = config.example THANKS README README_equalizer keymap.example

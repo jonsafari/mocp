@@ -41,6 +41,9 @@
 #ifdef HAVE_ALSA
 # include "alsa.h"
 #endif
+#ifdef HAVE_PIPEWIRE
+# include "pipewire_out.h"
+#endif
 #ifndef NDEBUG
 # include "null_out.h"
 #endif
@@ -899,6 +902,15 @@ static void find_working_driver (lists_t_strs *drivers, struct hw_funcs *funcs)
 		if (!strcasecmp(name, "alsa")) {
 			alsa_funcs (funcs);
 			printf ("Trying ALSA...\n");
+			if (funcs->init(&hw_caps))
+				return;
+		}
+#endif
+
+#ifdef HAVE_PIPEWIRE
+		if (!strcasecmp(name, "pipewire")) {
+			pipewire_funcs (funcs);
+			printf ("Trying PipeWire...\n");
 			if (funcs->init(&hw_caps))
 				return;
 		}

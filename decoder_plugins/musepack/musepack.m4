@@ -21,41 +21,50 @@ then
 		AC_SUBST([MUSEPACK_LIBS])
 
 		dnl taglib
-		AC_CHECK_PROG([TAGLIB_CONFIG], [taglib-config], [yes])
-		if test "x$TAGLIB_CONFIG" = "xyes"
+		taglib_OK="no"
+		PKG_CHECK_MODULES(TAGLIB, [taglib_c >= 1.3.1],
+				  [taglib_OK="yes"
+				   taglib_ver=`$PKG_CONFIG --modversion taglib_c`],
+				  [true])
+
+		if test "x$taglib_OK" = "xno"
 		then
-			AC_MSG_CHECKING([taglib version])
-			taglib_ver=`taglib-config --version`
-			AX_COMPARE_VERSION($taglib_ver, [ge], [1.3.1])
-			if test "x$ax_compare_version" = "xtrue"
+			AC_CHECK_PROG([TAGLIB_CONFIG], [taglib-config], [yes])
+			if test "x$TAGLIB_CONFIG" = "xyes"
 			then
-				AC_MSG_RESULT([$taglib_ver, OK])
-
-				TAGLIB_CFLAGS="`taglib-config --cflags`"
-				dnl TAGLIB_LIBS="`taglib-config --libs`"
-				TAGLIB_LIBS="-ltag_c"
-				AC_SUBST([TAGLIB_CFLAGS])
-				AC_SUBST([TAGLIB_LIBS])
-
-				dnl check for tag_c.h
-				old_cflags="$CFLAGS"
-				old_cppflags="$CPPFLAGS"
-				CFLAGS="$CFLAGS $TAGLIB_CFLAGS"
-				CPPFLAGS="$CPPFLAGS $TAGLIB_CFLAGS"
-				AC_CHECK_HEADER([tag_c.h], [
-						 want_musepack="yes"
-						 DECODER_PLUGINS="$DECODER_PLUGINS musepack"
-						 ])
-				CFLAGS="$old_cflags"
-				CPPFLAGS="$old_cppflags"
-
-				AX_COMPARE_VERSION($taglib_ver, [lt], [1.5])
+				AC_MSG_CHECKING([taglib version])
+				taglib_ver=`taglib-config --version`
+				AX_COMPARE_VERSION($taglib_ver, [ge], [1.3.1])
 				if test "x$ax_compare_version" = "xtrue"
 				then
-					UPGRADE_TAGLIB="yes"
+					AC_MSG_RESULT([$taglib_ver, OK])
+					TAGLIB_CFLAGS="`taglib-config --cflags`"
+					TAGLIB_LIBS="-ltag_c"
+					taglib_OK="yes"
+				else
+					AC_MSG_RESULT([$taglib_ver, but minimum is 1.3.1 - required for musepack])
 				fi
-			else
-				AC_MSG_RESULT([$taglib_ver, but minimum is 1.3.1 - required for musepack])
+			fi
+		fi
+
+		if test "x$taglib_OK" = "xyes"
+		then
+			dnl check for tag_c.h
+			old_cflags="$CFLAGS"
+			old_cppflags="$CPPFLAGS"
+			CFLAGS="$CFLAGS $TAGLIB_CFLAGS"
+			CPPFLAGS="$CPPFLAGS $TAGLIB_CFLAGS"
+			AC_CHECK_HEADER([tag_c.h], [
+					 want_musepack="yes"
+					 DECODER_PLUGINS="$DECODER_PLUGINS musepack"
+					 ])
+			CFLAGS="$old_cflags"
+			CPPFLAGS="$old_cppflags"
+
+			AX_COMPARE_VERSION($taglib_ver, [lt], [1.5])
+			if test "x$ax_compare_version" = "xtrue"
+			then
+				UPGRADE_TAGLIB="yes"
 			fi
 		fi
 	fi

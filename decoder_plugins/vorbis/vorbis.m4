@@ -3,7 +3,7 @@ dnl vorbis
 AC_ARG_WITH(vorbis, AS_HELP_STRING([--without-vorbis],
                                    [Compile without Ogg Vorbis support]))
 
-if test "x$with_vorbis" == "xtremor"
+if test "x$with_vorbis" = "xtremor"
 then
 	PKG_CHECK_MODULES(OGG_VORBIS,
 			  [vorbisidec >= 1.0],

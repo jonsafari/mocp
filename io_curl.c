@@ -18,7 +18,6 @@
 #include <strings.h>
 #include <ctype.h>
 #include <stdlib.h>
-#include <sys/select.h>
 #include <unistd.h>
 #include <errno.h>
 #include <assert.h>
@@ -247,17 +246,18 @@ void io_curl_open (struct io_stream *s, const char *url)
 	s->curl.http200_aliases = curl_slist_append (NULL, "ICY");
 	s->curl.http_headers = curl_slist_append (NULL, "Icy-MetaData: 1");
 
-	curl_easy_setopt (s->curl.handle, CURLOPT_NOPROGRESS, 1);
-	curl_easy_setopt (s->curl.handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_0);
+	curl_easy_setopt (s->curl.handle, CURLOPT_NOPROGRESS, 1L);
+	curl_easy_setopt (s->curl.handle, CURLOPT_HTTP_VERSION,
+			(long)CURL_HTTP_VERSION_1_0);
 	curl_easy_setopt (s->curl.handle, CURLOPT_WRITEFUNCTION, write_cb);
 	curl_easy_setopt (s->curl.handle, CURLOPT_WRITEDATA, s);
 	curl_easy_setopt (s->curl.handle, CURLOPT_HEADERFUNCTION, header_cb);
-	curl_easy_setopt (s->curl.handle, CURLOPT_WRITEHEADER, s);
+	curl_easy_setopt (s->curl.handle, CURLOPT_HEADERDATA, s);
 	curl_easy_setopt (s->curl.handle, CURLOPT_USERAGENT, user_agent);
 	curl_easy_setopt (s->curl.handle, CURLOPT_URL, s->curl.url);
-	curl_easy_setopt (s->curl.handle, CURLOPT_FOLLOWLOCATION, 1);
-	curl_easy_setopt (s->curl.handle, CURLOPT_FAILONERROR, 1);
-	curl_easy_setopt (s->curl.handle, CURLOPT_MAXREDIRS, 15);
+	curl_easy_setopt (s->curl.handle, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt (s->curl.handle, CURLOPT_FAILONERROR, 1L);
+	curl_easy_setopt (s->curl.handle, CURLOPT_MAXREDIRS, 15L);
 	curl_easy_setopt (s->curl.handle, CURLOPT_HTTP200ALIASES,
 			s->curl.http200_aliases);
 	curl_easy_setopt (s->curl.handle, CURLOPT_HTTPHEADER,
@@ -266,7 +266,7 @@ void io_curl_open (struct io_stream *s, const char *url)
 		curl_easy_setopt (s->curl.handle, CURLOPT_PROXY,
 				options_get_str("HTTPProxy"));
 #if !defined(NDEBUG) && defined(DEBUG)
-	curl_easy_setopt (s->curl.handle, CURLOPT_VERBOSE, 1);
+	curl_easy_setopt (s->curl.handle, CURLOPT_VERBOSE, 1L);
 	curl_easy_setopt (s->curl.handle, CURLOPT_DEBUGFUNCTION, debug_cb);
 #endif
 
@@ -327,10 +327,8 @@ static int curl_read_internal (struct io_stream *s)
 	if (s->curl.need_perform_loop) {
 		debug ("Starting curl...");
 
-		do {
-			s->curl.multi_status = curl_multi_perform (
-					s->curl.multi_handle, &running);
-		} while (s->curl.multi_status == CURLM_CALL_MULTI_PERFORM);
+		s->curl.multi_status = curl_multi_perform (
+				s->curl.multi_handle, &running);
 
 		if (!check_curl_stream(s))
 			return 0;
@@ -340,59 +338,29 @@ static int curl_read_internal (struct io_stream *s)
 
 	while (s->opened && running && buf_fill_before == s->curl.buf_fill
 			&& s->curl.handle
-			&& (s->curl.multi_status == CURLM_CALL_MULTI_PERFORM
-				|| s->curl.multi_status == CURLM_OK)) {
-		if (s->curl.multi_status != CURLM_CALL_MULTI_PERFORM) {
-			fd_set read_fds, write_fds, exc_fds;
-			int max_fd, ret;
-			long milliseconds;
-			struct timespec timeout;
+			&& s->curl.multi_status == CURLM_OK) {
+		struct curl_waitfd wake_up_fd;
 
-			logit ("Doing pselect()...");
+		logit ("Doing curl_multi_wait()...");
 
-			FD_ZERO (&read_fds);
-			FD_ZERO (&write_fds);
-			FD_ZERO (&exc_fds);
+		wake_up_fd.fd = s->curl.wake_up_pipe[0];
+		wake_up_fd.events = CURL_WAIT_POLLIN;
+		wake_up_fd.revents = 0;
 
-			s->curl.multi_status = curl_multi_fdset (
-					s->curl.multi_handle,
-					&read_fds, &write_fds, &exc_fds,
-					&max_fd);
-			if (s->curl.multi_status != CURLM_OK)
-				logit ("curl_multi_fdset() failed");
+		/* This returns sooner if curl has an earlier timeout pending. */
+		s->curl.multi_status = curl_multi_wait (s->curl.multi_handle,
+				&wake_up_fd, 1, 1000, NULL);
+		if (s->curl.multi_status != CURLM_OK) {
+			logit ("curl_multi_wait() failed");
+			return 0;
+		}
 
-			FD_SET (s->curl.wake_up_pipe[0], &read_fds);
-			if (s->curl.wake_up_pipe[0] > max_fd)
-				max_fd = s->curl.wake_up_pipe[0];
+		if (s->stop_read_thread)
+			return 1;
 
-			curl_multi_timeout (s->curl.multi_handle, &milliseconds);
-			if (milliseconds <= 0)
-				milliseconds = 1000;
-			timeout.tv_sec = milliseconds / 1000;
-			timeout.tv_nsec = (milliseconds % 1000L) * 1000000L;
-
-			ret = pselect (max_fd + 1, &read_fds, &write_fds, &exc_fds,
-			              &timeout, NULL);
-
-			if (ret < 0 && errno == EINTR) {
-				logit ("Interrupted");
-				return 0;
-			}
-
-			if (ret < 0) {
-				s->errno_val = errno;
-				logit ("pselect() failed");
-				return 0;
-			}
-
-			if (s->stop_read_thread)
-				return 1;
-
-			if (FD_ISSET(s->curl.wake_up_pipe[0], &read_fds)) {
-				logit ("Got wake up - exiting");
-				return 1;
-			}
-
+		if (wake_up_fd.revents) {
+			logit ("Got wake up - exiting");
+			return 1;
 		}
 
 		s->curl.multi_status = curl_multi_perform (s->curl.multi_handle,
@@ -595,8 +563,10 @@ ssize_t io_curl_read (struct io_stream *s, char *buf, size_t count)
 
 		if (nread < count && !curl_read_internal(s))
 			return -1;
+		/* s->curl.handle == NULL on EOF, but there still may be data
+		 * in the internal buffer. */
 	} while (nread < count && !s->stop_read_thread
-			&& s->curl.handle); /* s->curl.handle == NULL on EOF */
+			&& (s->curl.handle || s->curl.buf_fill));
 
 	return nread;
 }
