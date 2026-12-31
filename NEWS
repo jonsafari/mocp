@@ -17,10 +17,11 @@
 	* Changed minimum support and release requirements:
 	  - POSIX.1: introduced minimum requirement of IEEE 1003.1-2001
 	  - C Compiler: introduced minimum requirement of ISO 9899:1999
-	  - FFmpeg/LibAV: raised minimum requirement to release 1.0/10.0
+	  - FFmpeg: raised minimum requirement to release 5.1
+	  - LibAV: no longer supported
 	  - FLAC: raised minimum requirement to release 1.1.3
 	  - Berkeley DB: raised minimum requirement to release 4.1
-	  - libcurl: raised minimum requirement to version 7.15.1
+	  - libcurl: raised minimum requirement to version 7.28.0
 	  - autoconf: raised minimum requirement to version 2.64
 	  - ALSA: raised minimum requirement to version 1.0.11
 	* New and changed library requirements:
@@ -38,9 +39,12 @@
 	  - Decoupled mono-mixing from softmixer
 	  - Made command line toggling arguments case insensitive
 	* Added functionality:
+	  - Added PipeWire sound driver
 	  - Introduced in-memory circular logging buffer
 	  - Introduced MOCP_POPTRC environment variable
 	  - Introduced MOCP_OPTS environment variable
+	  - Introduced MOCP_PLUGIN_DIR and MOCP_THEMES_DIR environment variables
+	  - Added a script to build an AppImage (tools/make-appimage.sh)
 	  - Add 24-bit support to the OSS sound driver (Vladimir Krylov)
 	* New and changed command line options:
 	  - echo-args: Show POPT-interpreted command line arguments
@@ -51,9 +55,9 @@
 	  - Added reading from Internet streams to FFmpeg decoder (Jenny Wong)
 	* Changes to supported formats and codecs:
 	  - All formats provided by Sndfile are now supported
-	  - DSD: now supported via FFmpeg/LibAV (.dff and .dsf files)
-	  - TTA: now supported via FFmpeg/LibAV
-	  - VQF: now supported via FFmpeg/LibAV
+	  - DSD: now supported via FFmpeg (.dff and .dsf files)
+	  - TTA: now supported via FFmpeg
+	  - VQF: now supported via FFmpeg
 	* Miscellaneous
 	  - Improved logging from ALSA sound driver and library
 	  - Fixed displayed ALSA volume percentage drift

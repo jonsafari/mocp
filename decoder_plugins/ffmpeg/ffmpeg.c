@@ -11,14 +11,6 @@
  *
  */
 
-/*
- *		"The main problem is that external projects who want to
- *		 support both FFmpeg and LibAV are just fucked, and this
- *		 only because LibAV doesn't care a second about their users."
- *
- *		-- http://blog.pkh.me/p/13-the-ffmpeg-libav-situation.html
- */
-
 #ifdef HAVE_CONFIG_H
 # include "config.h"
 #endif
@@ -32,13 +24,9 @@
 #include <stdint.h>
 #include <errno.h>
 
+#include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/mathematics.h>
-#if HAVE_LIBAVUTIL_CHANNEL_LAYOUT_H
-# include <libavutil/channel_layout.h>
-#else
-# include <libavutil/audioconvert.h>
-#endif
 
 /* FFmpeg also likes common names, without that, our common.h and log.h
  * would not be included. */
@@ -56,15 +44,10 @@
 #include "files.h"
 #include "lists.h"
 
-#ifndef AV_CODEC_CAP_DELAY
-# define AV_CODEC_CAP_DELAY CODEC_CAP_DELAY
-# define AV_CODEC_CAP_EXPERIMENTAL CODEC_CAP_EXPERIMENTAL
-# define AV_CODEC_CAP_TRUNCATED CODEC_CAP_TRUNCATED
-#endif
-
-#ifndef AV_CODEC_FLAG_TRUNCATED
-# define AV_CODEC_FLAG_TRUNCATED CODEC_FLAG_TRUNCATED
-#endif
+/* Size of the buffer through which FFmpeg reads from the io_stream.  As
+ * io_read() blocks until the request is satisfied, keep this small so
+ * that slow network streams are not delayed. */
+#define AVIO_BUFFER_SIZE 4096
 
 /* Set SEEK_IN_DECODER to 1 if you'd prefer seeking to be delay until
  * the next time ffmpeg_decode() is called.  This will provide seeking
@@ -78,12 +61,12 @@ struct ffmpeg_data
 	AVIOContext *pb;
 	AVStream *stream;
 	AVCodecContext *enc;
-	AVCodec *codec;
+	const AVCodec *codec;
+	int64_t cur_dts;        /* where the next packet should start */
 
 	char *remain_buf;
 	int remain_buf_len;
 
-	bool delay;             /* FFmpeg may buffer samples */
 	bool eof;               /* end of file seen */
 	bool eos;               /* end of sound seen */
 	bool okay;              /* was this stream successfully opened? */
@@ -166,7 +149,6 @@ static void ffmpeg_log_cb (void *unused ATTR_UNUSED, int level,
 
 	msg = format_msg_va (fmt, vl);
 
-#if defined(HAVE_FFMPEG) && LIBAVFORMAT_VERSION_INT >= AV_VERSION_INT(56,33,101)
 	/* Drop this message because it is issued repeatedly and is pointless. */
 	const char skipping[] = "Skipping 0 bytes of junk";
 
@@ -174,9 +156,7 @@ static void ffmpeg_log_cb (void *unused ATTR_UNUSED, int level,
 		free (msg);
 		return;
 	}
-#endif
 
-	len = strlen (msg);
 	for (len = strlen (msg); len > 0 && msg[len - 1] == '\n'; len -= 1)
 		msg[len - 1] = 0x00;
 
@@ -206,15 +186,7 @@ static unsigned int find_first_audio (AVFormatContext *ic)
 	assert (ic);
 
 	for (result = 0; result < ic->nb_streams; result += 1) {
-		enum AVMediaType codec_type;
-
-#ifdef HAVE_STRUCT_AVSTREAM_CODECPAR
-		codec_type = ic->streams[result]->codecpar->codec_type;
-#else
-		codec_type = ic->streams[result]->codec->codec_type;
-#endif
-
-		if (codec_type == AVMEDIA_TYPE_AUDIO)
+		if (ic->streams[result]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
 			break;
 	}
 
@@ -226,7 +198,7 @@ static void load_audio_extns (lists_t_strs *list)
 	int ix;
 
 	/* When adding an entry to this list, tests need to be performed to
-	 * determine whether or not FFmpeg/LibAV handles durations and seeking
+	 * determine whether or not FFmpeg handles durations and seeking
 	 * correctly.  If not, then the appropriate additions should be made
 	 * in is_timing_broken() and is_seek_broken(). */
 	const struct extn_list audio_extns[] = {
@@ -310,50 +282,15 @@ static void load_video_extns (lists_t_strs *list)
 	}
 }
 
-/* Handle FFmpeg's locking requirements. */
-#if HAVE_LIBAV || LIBAVCODEC_VERSION_INT < AV_VERSION_INT(58,9,100)
-static int locking_cb (void **mutex, enum AVLockOp op)
-{
-	int result;
-
-	switch (op) {
-	case AV_LOCK_CREATE:
-		*mutex = xmalloc (sizeof (pthread_mutex_t));
-		result = pthread_mutex_init (*mutex, NULL);
-		break;
-	case AV_LOCK_OBTAIN:
-		result = pthread_mutex_lock (*mutex);
-		break;
-	case AV_LOCK_RELEASE:
-		result = pthread_mutex_unlock (*mutex);
-		break;
-	case AV_LOCK_DESTROY:
-		result = pthread_mutex_destroy (*mutex);
-		free (*mutex);
-		*mutex = NULL;
-		break;
-	default:
-		/* We could return -1 here, but examination of the FFmpeg
-		 * code shows that return code testing is erratic, so we'll
-		 * take charge and complain loudly if FFmpeg/LibAV's API
-		 * changes.  This way we don't end up chasing phantoms. */
-		fatal ("Unexpected FFmpeg lock request received: %d", op);
-	}
-
-	return result;
-}
-#endif
-
-/* Here we attempt to determine if FFmpeg/LibAV has trashed the 'duration'
+/* Here we attempt to determine if FFmpeg has trashed the 'duration'
  * and 'bit_rate' fields in AVFormatContext for large files.  Determining
  * whether or not they are likely to be valid is imprecise and will vary
  * depending (at least) on:
  *
  * - The file's size,
  * - The file's codec,
- * - The number and size of tags,
- * - The version of FFmpeg/LibAV, and
- * - Whether it's FFmpeg or LibAV.
+ * - The number and size of tags, and
+ * - The version of FFmpeg.
  *
  * This function represents a best guess.
 */
@@ -396,32 +333,13 @@ static void ffmpeg_init ()
 	av_log_set_callback (ffmpeg_log_cb);
 #endif
 
-#if HAVE_LIBAV || LIBAVCODEC_VERSION_INT < AV_VERSION_INT(58,10,100)
-	avcodec_register_all ();
-	av_register_all ();
-#endif
-
 	supported_extns = lists_strs_new (16);
 	load_audio_extns (supported_extns);
 	load_video_extns (supported_extns);
-
-#if HAVE_LIBAV || LIBAVCODEC_VERSION_INT < AV_VERSION_INT(58,9,100)
-	int rc = av_lockmgr_register (locking_cb);
-	if (rc < 0) {
-		char buf[128];
-
-		av_strerror (rc, buf, sizeof (buf));
-		fatal ("Lock manager initialisation failed: %s", buf);
-	}
-#endif
 }
 
 static void ffmpeg_destroy ()
 {
-#if HAVE_LIBAV || LIBAVCODEC_VERSION_INT < AV_VERSION_INT(58,9,100)
-	av_lockmgr_register (NULL);
-#endif
-
 	av_log_set_level (AV_LOG_QUIET);
 	ffmpeg_log_repeats (NULL);
 
@@ -491,11 +409,11 @@ end:
 	ffmpeg_log_repeats (NULL);
 }
 
-static long fmt_from_sample_fmt (struct ffmpeg_data *data)
+static long fmt_from_sample_fmt (enum AVSampleFormat sample_fmt)
 {
 	long result;
 
-	switch (data->enc->sample_fmt) {
+	switch (sample_fmt) {
 	case AV_SAMPLE_FMT_U8:
 	case AV_SAMPLE_FMT_U8P:
 		result = SFMT_U8;
@@ -539,32 +457,17 @@ static bool is_seek_broken (struct ffmpeg_data *data)
 		return true;
 	}
 
-#if !SEEK_IN_DECODER
-	/* FLV (.flv): av_seek_frame always returns an error (even on success).
-	 *             Seeking from the decoder works for false errors (but
-	 *             probably not for real ones) because the player doesn't
-	 *             get to see them. */
-# ifdef HAVE_FFMPEG
-	if (avcodec_version () < AV_VERSION_INT(55,8,100))
-# else
-	if (avcodec_version () < AV_VERSION_INT(55,57,1))
-# endif
-	{
-		if (!strcmp (data->ic->iformat->name, "flv"))
-			return true;
-	}
-#endif
-
 	return false;
 }
 
-/* Downmix multi-channel audios to stereo. */
-static void set_downmixing (struct ffmpeg_data *data)
+/* Ask for multi-channel audio to be downmixed to stereo.  Only some decoders
+ * have this option (AC-3, DTS and TrueHD do); it is ignored by the others. */
+static void set_downmixing (struct ffmpeg_data *data, AVDictionary **opts)
 {
-	if (av_get_channel_layout_nb_channels (data->enc->channel_layout) <= 2)
+	if (data->enc->ch_layout.nb_channels <= 2)
 		return;
 
-	data->enc->request_channel_layout = AV_CH_LAYOUT_STEREO;
+	av_dict_set (opts, "downmix", "stereo", 0);
 }
 
 static int ffmpeg_io_read_cb (void *s, uint8_t *buf, int count)
@@ -589,7 +492,7 @@ static int64_t ffmpeg_io_seek_cb (void *s, int64_t offset, int whence)
 	int64_t result = -1;
 
 	/* Warning: Do not blindly accept the avio.h comments for AVSEEK_FORCE
-	 *          and AVSEEK_SIZE; they are incorrect for later FFmpeg/LibAV
+	 *          and AVSEEK_SIZE; they are incorrect for later FFmpeg
 	 *          versions. */
 
 	w = whence & ~AVSEEK_FORCE;
@@ -619,9 +522,9 @@ static struct ffmpeg_data *ffmpeg_make_data (void)
 	data->stream = NULL;
 	data->enc = NULL;
 	data->codec = NULL;
+	data->cur_dts = AV_NOPTS_VALUE;
 	data->remain_buf = NULL;
 	data->remain_buf_len = 0;
-	data->delay = false;
 	data->eof = false;
 	data->eos = false;
 	data->okay = false;
@@ -650,20 +553,26 @@ static void *ffmpeg_open_internal (struct ffmpeg_data *data)
 	int err;
 	const char *extn = NULL;
 	unsigned int audio_ix;
+	unsigned char *avio_buf;
+	AVDictionary *opts = NULL;
 
 	data->ic = avformat_alloc_context ();
 	if (!data->ic)
 		fatal ("Can't allocate format context!");
 
-	data->ic->pb = avio_alloc_context (NULL, 0, 0, data->iostream,
-	                                   ffmpeg_io_read_cb, NULL,
-	                                   ffmpeg_io_seek_cb);
-	if (!data->ic->pb)
+	avio_buf = av_malloc (AVIO_BUFFER_SIZE);
+	if (!avio_buf)
+		fatal ("Can't allocate avio buffer!");
+
+	/* The AVIO context remains ours: FFmpeg frees neither it nor its
+	 * buffer, so ffmpeg_close() has to. */
+	data->pb = avio_alloc_context (avio_buf, AVIO_BUFFER_SIZE, 0,
+	                               data->iostream, ffmpeg_io_read_cb,
+	                               NULL, ffmpeg_io_seek_cb);
+	if (!data->pb)
 		fatal ("Can't allocate avio context!");
 
-	/* Save AVIO context pointer so we can workaround an FFmpeg
-	 * memory leak later in ffmpeg_close(). */
-	data->pb = data->ic->pb;
+	data->ic->pb = data->pb;
 
 	err = avformat_open_input (&data->ic, NULL, NULL, NULL);
 	if (err < 0) {
@@ -674,7 +583,7 @@ static void *ffmpeg_open_internal (struct ffmpeg_data *data)
 		return data;
 	}
 
-	/* When FFmpeg and LibAV misidentify a file's codec (and they do)
+	/* When FFmpeg misidentifies a file's codec (and it does)
 	 * then hopefully this will save MOC from wanton destruction. */
 	if (data->filename) {
 		extn = ext_pos (data->filename);
@@ -682,7 +591,7 @@ static void *ffmpeg_open_internal (struct ffmpeg_data *data)
 		         && strcmp (data->ic->iformat->name, "wav")) {
 			decoder_error (&data->error, ERROR_FATAL, 0,
 			               "Format possibly misidentified "
-			               "as '%s' by FFmpeg/LibAV",
+			               "as '%s' by FFmpeg",
 			               data->ic->iformat->name);
 			goto end;
 		}
@@ -690,8 +599,8 @@ static void *ffmpeg_open_internal (struct ffmpeg_data *data)
 
 	err = avformat_find_stream_info (data->ic, NULL);
 	if (err < 0) {
-		/* Depending on the particular FFmpeg/LibAV version in use, this
-		 * may misreport experimental codecs.  Given we don't know the
+		/* Depending on the particular FFmpeg version in use, this may
+		 * misreport experimental codecs.  Given we don't know the
 		 * codec at this time, we will have to live with it. */
 		char *buf = ffmpeg_strerror (err);
 		decoder_error (&data->error, ERROR_FATAL, 0,
@@ -715,21 +624,12 @@ static void *ffmpeg_open_internal (struct ffmpeg_data *data)
 		goto end;
 	}
 
-#ifdef HAVE_STRUCT_AVSTREAM_CODECPAR
 	err = avcodec_parameters_to_context (data->enc, data->stream->codecpar);
 	if (err < 0) {
 		decoder_error (&data->error, ERROR_FATAL, 0,
 		               "Failed to copy codec parameters");
 		goto end;
 	}
-#else
-	err = avcodec_copy_context (data->enc, data->stream->codec);
-	if (err < 0) {
-		decoder_error (&data->error, ERROR_FATAL, 0,
-		               "Failed to copy codec context");
-		goto end;
-	}
-#endif
 
 	data->codec = avcodec_find_decoder (data->enc->codec_id);
 	if (!data->codec) {
@@ -750,7 +650,7 @@ static void *ffmpeg_open_internal (struct ffmpeg_data *data)
 		        data->ic->iformat->name, data->codec->name);
 
 	/* This may or may not work depending on the particular version of
-	 * FFmpeg/LibAV in use.  For some versions this will be caught in
+	 * FFmpeg in use.  For some versions this will be caught in
 	 * *_find_stream_info() above and misreported as an unfound codec
 	 * parameters error. */
 	if (data->codec->capabilities & AV_CODEC_CAP_EXPERIMENTAL) {
@@ -760,17 +660,15 @@ static void *ffmpeg_open_internal (struct ffmpeg_data *data)
 		goto end;
 	}
 
-	set_downmixing (data);
-	if (data->codec->capabilities & AV_CODEC_CAP_TRUNCATED)
-		data->enc->flags |= AV_CODEC_FLAG_TRUNCATED;
-
-	if (avcodec_open2 (data->enc, data->codec, NULL) < 0)
-	{
+	set_downmixing (data, &opts);
+	err = avcodec_open2 (data->enc, data->codec, &opts);
+	av_dict_free (&opts);
+	if (err < 0) {
 		decoder_error (&data->error, ERROR_FATAL, 0, "No codec for this audio");
 		goto end;
 	}
 
-	data->fmt = fmt_from_sample_fmt (data);
+	data->fmt = fmt_from_sample_fmt (data->enc->sample_fmt);
 	if (data->fmt == 0) {
 		decoder_error (&data->error, ERROR_FATAL, 0,
 		               "Cannot get sample size from unknown sample format: %s",
@@ -780,8 +678,6 @@ static void *ffmpeg_open_internal (struct ffmpeg_data *data)
 
 	data->sample_width = sfmt_Bps (data->fmt);
 
-	if (data->codec->capabilities & AV_CODEC_CAP_DELAY)
-		data->delay = true;
 	data->seek_broken = is_seek_broken (data);
 	data->timing_broken = is_timing_broken (data->ic);
 
@@ -804,12 +700,7 @@ static void *ffmpeg_open_internal (struct ffmpeg_data *data)
 	return data;
 
 end:
-#ifdef HAVE_AVCODEC_FREE_CONTEXT
 	avcodec_free_context (&data->enc);
-#else
-	avcodec_close (data->enc);
-	av_freep (&data->enc);
-#endif
 	avformat_close_input (&data->ic);
 	ffmpeg_log_repeats (NULL);
 	return data;
@@ -846,22 +737,18 @@ static void *ffmpeg_open_stream (struct io_stream *stream)
 static int ffmpeg_can_decode (struct io_stream *stream)
 {
 	int res;
-	AVProbeData probe_data;
-	AVInputFormat *fmt;
+	AVProbeData probe_data = {0};
+	const AVInputFormat *fmt;
 	char buf[8096 + AVPROBE_PADDING_SIZE] = {0};
 
-	res = io_peek (stream, buf, sizeof (buf));
+	res = io_peek (stream, buf, sizeof (buf) - AVPROBE_PADDING_SIZE);
 	if (res < 0) {
 		error ("Stream error: %s", io_strerror (stream));
 		return 0;
 	}
 
-	probe_data.filename = NULL;
 	probe_data.buf = (unsigned char*)buf;
 	probe_data.buf_size = sizeof (buf) - AVPROBE_PADDING_SIZE;
-#ifdef HAVE_STRUCT_AVPROBEDATA_MIME_TYPE
-	probe_data.mime_type = NULL;
-#endif
 
 	fmt = av_probe_input_format (&probe_data, 1);
 
@@ -943,37 +830,20 @@ static int copy_or_buffer (struct ffmpeg_data *data, char *in, int in_len,
 	return out_len;
 }
 
-/* Create a new packet ('cause FFmpeg doesn't provide one). */
+/* Create a new, empty packet. */
 static inline AVPacket *new_packet (struct ffmpeg_data *data)
 {
 	AVPacket *pkt;
 
 	assert (data->stream);
 
-#if HAVE_AV_PACKET_FNS
 	pkt = av_packet_alloc ();
-#else
-	pkt = (AVPacket *)av_malloc (sizeof (AVPacket));
 	if (!pkt)
-		fatal ("av_malloc() failed to allocate memory");
-	av_init_packet (pkt);
-	pkt->data = NULL;
-	pkt->size = 0;
-#endif
+		fatal ("Can't allocate packet!");
 
 	pkt->stream_index = data->stream->index;
 
 	return pkt;
-}
-
-static inline void free_packet (AVPacket *pkt)
-{
-#if HAVE_AV_PACKET_FNS
-	av_packet_free (&pkt);
-#else
-	av_free_packet (pkt);
-	av_free (pkt);
-#endif
 }
 
 /* Read a packet from the file or empty packet if flushing delayed
@@ -997,7 +867,7 @@ static AVPacket *get_packet (struct ffmpeg_data *data)
 		return pkt;
 	}
 
-	free_packet (pkt);
+	av_packet_free (&pkt);
 
 	/* FFmpeg has (at least) two ways of indicating EOF.  (Awesome!) */
 	if (rc == AVERROR_EOF)
@@ -1013,137 +883,75 @@ static AVPacket *get_packet (struct ffmpeg_data *data)
 		return NULL;
 	}
 
-	if (data->delay)
-		return new_packet (data);
-
-	data->eos = true;
-	return NULL;
+	return new_packet (data);
 }
 
-#ifndef HAVE_AVCODEC_RECEIVE_FRAME
-/* Decode samples from packet data using avcodec_decode_audio4(). */
-# define decode_audio avcodec_decode_audio4
-#endif
-
-#ifdef HAVE_AVCODEC_RECEIVE_FRAME
-/* Decode audio using FFmpeg's send/receive encoding and decoding API. */
-static int decode_audio (AVCodecContext *ctx, AVFrame *frame,
-                         int *got_frame_ptr, const AVPacket *pkt)
+/* Interleave the samples of a planar frame.  The result must be freed. */
+static char *interleave (const AVFrame *frame, int sample_width, int size)
 {
-	int rc, result = 0;
+	int sample, ch, channels = frame->ch_layout.nb_channels;
+	char *result, *out;
 
-	*got_frame_ptr = 0;
+	result = out = xmalloc (size);
 
-	rc = avcodec_send_packet (ctx, pkt);
-	switch (rc) {
-	case 0:
-		break;
-	case AVERROR(EAGAIN):
-		debug ("avcodec_send_packet(): AVERROR(EAGAIN)");
-		break;
-	case AVERROR_EOF:
-		if (pkt->data)
-			debug ("avcodec_send_packet(): AVERROR_EOF");
-		break;
-	case AVERROR(EINVAL):
-		logit ("avcodec_send_packet(): AVERROR(EINVAL)");
-		result = rc;
-		break;
-	case AVERROR(ENOMEM):
-		logit ("avcodec_send_packet(): AVERROR(ENOMEM)");
-		result = rc;
-		break;
-	default:
-		log_errno ("avcodec_send_packet()", rc);
-		result = rc;
-	}
-
-	if (result == 0) {
-		result = pkt->size;
-
-		rc = avcodec_receive_frame (ctx, frame);
-		switch (rc) {
-		case 0:
-			*got_frame_ptr = 1;
-			break;
-		case AVERROR(EAGAIN):
-			debug ("avcodec_receive_frame(): AVERROR(EAGAIN)");
-			break;
-		case AVERROR_EOF:
-			debug ("avcodec_receive_frame(): AVERROR_EOF");
-			avcodec_flush_buffers (ctx);
-			break;
-		case AVERROR(EINVAL):
-			logit ("avcodec_receive_frame(): AVERROR(EINVAL)");
-			result = rc;
-			break;
-		default:
-			log_errno ("avcodec_receive_frame()", rc);
-			result = rc;
+	for (sample = 0; sample < frame->nb_samples; sample += 1) {
+		for (ch = 0; ch < channels; ch += 1) {
+			memcpy (out, frame->extended_data[ch] + sample * sample_width,
+			        sample_width);
+			out += sample_width;
 		}
 	}
 
 	return result;
 }
-#endif
 
-/* Decode samples from packet data. */
+/* Decode samples from packet data.  An empty packet drains the decoder. */
 static int decode_packet (struct ffmpeg_data *data, AVPacket *pkt,
                           char *buf, int buf_len)
 {
-	int filled = 0;
-	char *packed;
+	int rc, filled = 0;
 	AVFrame *frame;
 
-#ifdef HAVE_AV_FRAME_FNS
 	frame = av_frame_alloc ();
-#else
-	frame = avcodec_alloc_frame ();
-#endif
+	if (!frame)
+		fatal ("Can't allocate frame!");
 
-	do {
-		int len, got_frame, is_planar, packed_size, copied;
+	/* As the decoder is always emptied below, it can't refuse the packet
+	 * with AVERROR(EAGAIN).  AVERROR_EOF only means that it is already
+	 * being drained. */
+	rc = avcodec_send_packet (data->enc, pkt);
+	if (rc == AVERROR_EOF)
+		rc = 0;
 
-		len = decode_audio (data->enc, frame, &got_frame, pkt);
+	/* A single packet may hold any number of frames. */
+	while (rc >= 0) {
+		int packed_size, copied;
+		char *packed;
+		long fmt;
 
-		if (len < 0) {
-			/* skip frame */
-			decoder_error (&data->error, ERROR_STREAM, 0,
-			               "Error in the stream!");
+		rc = avcodec_receive_frame (data->enc, frame);
+		if (rc < 0)
 			break;
-		}
-
-		debug ("Decoded %dB", len);
-
-		pkt->data += len;
-		pkt->size -= len;
-
-		if (!got_frame) {
-			data->eos = data->eof && (pkt->size == 0);
-			continue;
-		}
 
 		if (frame->nb_samples == 0)
 			continue;
 
-		is_planar = av_sample_fmt_is_planar (data->enc->sample_fmt);
+		/* The stream's parameters can change between frames. */
+		fmt = fmt_from_sample_fmt (frame->format);
+		if (fmt == 0) {
+			rc = AVERROR_PATCHWELCOME;
+			break;
+		}
+		data->fmt = fmt;
+		data->sample_width = sfmt_Bps (fmt);
+
 		packed = (char *)frame->extended_data[0];
 		packed_size = frame->nb_samples * data->sample_width
-		                                * data->enc->channels;
+		                                * frame->ch_layout.nb_channels;
 
-		if (is_planar && data->enc->channels > 1) {
-			int sample, ch;
-
-			packed = xmalloc (packed_size);
-
-			for (sample = 0; sample < frame->nb_samples; sample += 1) {
-				for (ch = 0; ch < data->enc->channels; ch += 1)
-					memcpy (packed + (sample * data->enc->channels + ch)
-					                         * data->sample_width,
-					        (char *)frame->extended_data[ch] + sample * data->sample_width,
-					        data->sample_width);
-			}
-		}
+		if (av_sample_fmt_is_planar (frame->format)
+		    && frame->ch_layout.nb_channels > 1)
+			packed = interleave (frame, data->sample_width, packed_size);
 
 		copied = copy_or_buffer (data, packed, packed_size, buf, buf_len);
 		buf += copied;
@@ -1154,13 +962,18 @@ static int decode_packet (struct ffmpeg_data *data, AVPacket *pkt,
 
 		if (packed != (char *)frame->extended_data[0])
 			free (packed);
-	} while (pkt->size > 0);
+	}
 
-#ifdef HAVE_AV_FRAME_FNS
+	if (rc != AVERROR(EAGAIN) && rc != AVERROR_EOF) {
+		log_errno ("Decoding error", rc);
+		decoder_error (&data->error, ERROR_STREAM, 0, "Error in the stream!");
+	}
+
+	/* Whatever the outcome, there is nothing left after draining. */
+	if (data->eof)
+		data->eos = true;
+
 	av_frame_free (&frame);
-#else
-	avcodec_free_frame (&frame);
-#endif
 
 	return filled;
 }
@@ -1197,7 +1010,7 @@ static bool seek_in_stream (struct ffmpeg_data *data, int sec)
 		seek_ts += data->stream->start_time;
 	}
 
-	if (data->stream->cur_dts > seek_ts)
+	if (data->cur_dts != (int64_t)AV_NOPTS_VALUE && data->cur_dts > seek_ts)
 		flags |= AVSEEK_FLAG_BACKWARD;
 
 	rc = av_seek_frame (data->ic, data->stream->index, seek_ts, flags);
@@ -1207,6 +1020,7 @@ static bool seek_in_stream (struct ffmpeg_data *data, int sec)
 	}
 
 	avcodec_flush_buffers (data->enc);
+	data->cur_dts = seek_ts;
 
 	return true;
 }
@@ -1226,6 +1040,16 @@ static inline int compute_bitrate (struct sound_params *sound_params,
 	return bitrate;
 }
 
+/* Tell the caller what the decoded samples look like. */
+static void set_sound_params (struct ffmpeg_data *data,
+                              struct sound_params *sound_params)
+{
+	/* FFmpeg claims to always return native endian. */
+	sound_params->channels = data->enc->ch_layout.nb_channels;
+	sound_params->rate = data->enc->sample_rate;
+	sound_params->fmt = data->fmt | SFMT_NE;
+}
+
 static int ffmpeg_decode (void *prv_data, char *buf, int buf_len,
                           struct sound_params *sound_params)
 {
@@ -1234,13 +1058,7 @@ static int ffmpeg_decode (void *prv_data, char *buf, int buf_len,
 
 	decoder_error_clear (&data->error);
 
-	if (data->eos)
-		return 0;
-
-	/* FFmpeg claims to always return native endian. */
-	sound_params->channels = data->enc->channels;
-	sound_params->rate = data->enc->sample_rate;
-	sound_params->fmt = data->fmt | SFMT_NE;
+	set_sound_params (data, sound_params);
 
 #if SEEK_IN_DECODER
 	if (data->seek_req) {
@@ -1253,8 +1071,10 @@ static int ffmpeg_decode (void *prv_data, char *buf, int buf_len,
 	if (data->remain_buf)
 		return take_from_remain_buf (data, buf, buf_len);
 
+	if (data->eos)
+		return 0;
+
 	do {
-		uint8_t *saved_pkt_data_ptr;
 		AVPacket *pkt;
 
 		pkt = get_packet (data);
@@ -1262,30 +1082,31 @@ static int ffmpeg_decode (void *prv_data, char *buf, int buf_len,
 			break;
 
 		if (pkt->stream_index != data->stream->index) {
-			free_packet (pkt);
+			av_packet_free (&pkt);
 			continue;
 		}
 
-#ifdef AV_PKT_FLAG_CORRUPT
+		if (pkt->dts != (int64_t)AV_NOPTS_VALUE)
+			data->cur_dts = pkt->dts + pkt->duration;
+
 		if (pkt->flags & AV_PKT_FLAG_CORRUPT) {
 			ffmpeg_log_repeats (NULL);
 			debug ("Dropped corrupt packet.");
-			free_packet (pkt);
+			av_packet_free (&pkt);
 			continue;
 		}
-#endif
 
-		saved_pkt_data_ptr = pkt->data;
 		bytes_used += pkt->size;
 
 		bytes_produced = decode_packet (data, pkt, buf, buf_len);
 		buf += bytes_produced;
 		buf_len -= bytes_produced;
 
-		/* FFmpeg will segfault if the data pointer is not restored. */
-		pkt->data = saved_pkt_data_ptr;
-		free_packet (pkt);
+		av_packet_free (&pkt);
 	} while (!bytes_produced && !data->eos);
+
+	/* The decoder may only learn the real parameters from the data. */
+	set_sound_params (data, sound_params);
 
 	if (!data->timing_broken)
 		data->bitrate = compute_bitrate (sound_params, bytes_used,
@@ -1328,23 +1149,17 @@ static void ffmpeg_close (void *prv_data)
 {
 	struct ffmpeg_data *data = (struct ffmpeg_data *)prv_data;
 
-	/* We need to delve into the AVIOContext struct to free the
-	 * buffer FFmpeg leaked if avformat_open_input() failed.  Do
-	 * not be tempted to call avio_close() here; it will segfault. */
-	if (data->pb) {
-		av_freep (&data->pb->buffer);
-		av_freep (&data->pb);
-	}
-
 	if (data->okay) {
-#ifdef HAVE_AVCODEC_FREE_CONTEXT
 		avcodec_free_context (&data->enc);
-#else
-		avcodec_close (data->enc);
-		av_freep (&data->enc);
-#endif
 		avformat_close_input (&data->ic);
 		free_remain_buf (data);
+	}
+
+	/* FFmpeg may have replaced the buffer, so don't keep a pointer to it.
+	 * Do not be tempted to call avio_close() here; it will segfault. */
+	if (data->pb) {
+		av_freep (&data->pb->buffer);
+		avio_context_free (&data->pb);
 	}
 
 	ffmpeg_log_repeats (NULL);
@@ -1410,7 +1225,7 @@ static int ffmpeg_our_format_ext (const char *ext)
 
 static int ffmpeg_our_format_mime (const char *mime_type)
 {
-	AVOutputFormat *fmt;
+	const AVOutputFormat *fmt;
 
 	fmt = av_guess_format (NULL, NULL, mime_type);
 	return fmt ? 1 : 0;

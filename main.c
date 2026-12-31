@@ -345,6 +345,9 @@ static void show_version ()
 #ifdef HAVE_ALSA
 	printf (" ALSA");
 #endif
+#ifdef HAVE_PIPEWIRE
+	printf (" PipeWire");
+#endif
 #ifdef HAVE_JACK
 	printf (" JACK");
 #endif

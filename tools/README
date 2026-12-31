@@ -37,3 +37,10 @@ and these can be checked against those MOC uses with the '-e' option of
 All filenames start with 'sinewave-' and the script will refuse to run if
 any files starting with that name already exist.  It is wise to run this
 script in an empty directory.  It generates a lot of files.
+
+
+2.3 AppImage
+
+The 'make-appimage.sh' script builds MOC as an AppImage: one executable
+file which contains MOC, its decoder plugins and the libraries they need.
+See the comments in the script for what is taken from the host system.

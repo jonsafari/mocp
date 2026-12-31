@@ -429,6 +429,15 @@ const char *get_home ()
 	return home;
 }
 
+/* Return the value of an environment variable, or the given default value
+ * if the variable is unset or empty. */
+const char *env_or_default (const char *name, const char *value)
+{
+	const char *env = getenv (name);
+
+	return env && env[0] ? env : value;
+}
+
 void common_cleanup ()
 {
 #if !HAVE_DECL_STRERROR_R

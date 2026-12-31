@@ -260,6 +260,11 @@ static int new_colordef (const int line_num, const char *name, const short red,
 	return 1;
 }
 
+const char *system_themes_dir ()
+{
+	return env_or_default ("MOCP_THEMES_DIR", SYSTEM_THEMES_DIR);
+}
+
 /* Find path to the theme for the given name. Returned memory is static. */
 static char *find_theme_file (const char *name)
 {
@@ -285,7 +290,7 @@ static char *find_theme_file (const char *name)
 		return path;
 
 	/* Try the system directory */
-	rc = snprintf(path, sizeof(path), "%s/%s", SYSTEM_THEMES_DIR, name);
+	rc = snprintf(path, sizeof(path), "%s/%s", system_themes_dir (), name);
 	if (rc >= ssizeof(path))
 		interface_fatal ("Theme path too long!");
 	if (file_exists(path))
@@ -537,7 +542,7 @@ void theme_init (bool has_xterm)
 		}
 		else
 			snprintf (current_theme, PATH_MAX, "%s/example_theme",
-			                                   SYSTEM_THEMES_DIR);
+			                                   system_themes_dir ());
 
 		set_default_colors ();
 	}

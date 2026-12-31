@@ -925,12 +925,26 @@ static void db_err_cb (const DB_ENV *unused ATTR_UNUSED, const char *errpfx,
 #endif
 
 #if defined(HAVE_DB_H) && !defined(NDEBUG)
+# if DB_VERSION_MAJOR > 6 || (DB_VERSION_MAJOR == 6 && DB_VERSION_MINOR >= 2)
+/* The message prefix parameter was added in BerkeleyDB 6.2. */
+static void db_msg_cb (const DB_ENV *unused ATTR_UNUSED, const char *msgpfx,
+                                                         const char *msg)
+{
+	assert (msg);
+
+	if (msgpfx && msgpfx[0])
+		logit ("BDB said: %s: %s", msgpfx, msg);
+	else
+		logit ("BDB said: %s", msg);
+}
+# else
 static void db_msg_cb (const DB_ENV *unused ATTR_UNUSED, const char *msg)
 {
 	assert (msg);
 
 	logit ("BDB said: %s", msg);
 }
+# endif
 #endif
 
 #if defined(HAVE_DB_H) && !defined(NDEBUG)

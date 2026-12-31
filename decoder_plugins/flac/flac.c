@@ -71,9 +71,8 @@ static size_t pack_pcm_signed (FLAC__byte *data,
 	unsigned int bytes_per_sample;
 	unsigned int incr;
 
-	if (bps == 24)
-		bps = 32; /* we encode to 32-bit words */
-	bytes_per_sample = bps / 8;
+	/* we encode 24-bit samples to 32-bit words */
+	bytes_per_sample = bps == 24 ? 4 : bps / 8;
 	incr = bytes_per_sample * channels;
 
 	for (channel = 0; channel < channels; channel++) {
@@ -93,6 +92,12 @@ static size_t pack_pcm_signed (FLAC__byte *data,
 					data[0] = (FLAC__byte)sample;
 					break;
 				case 32:
+					data[3] = (FLAC__byte)(sample >> 24);
+					data[2] = (FLAC__byte)(sample >> 16);
+					data[1] = (FLAC__byte)(sample >> 8);
+					data[0] = (FLAC__byte)sample;
+					break;
+				case 24:
 					data[3] = (FLAC__byte)(sample >> 16);
 					data[2] = (FLAC__byte)(sample >> 8);
 					data[1] = (FLAC__byte)sample;
@@ -150,6 +155,15 @@ static void error_cb (
 		FLAC__StreamDecoderErrorStatus status, void *client_data)
 {
 	struct flac_data *data = (struct flac_data *)client_data;
+
+#if FLAC_API_VERSION_CURRENT >= 14
+	/* Since FLAC 1.5.0 the decoder reports gaps between frames.  The
+	 * frames after the gap are intact so there is no reason to abort. */
+	if (status == FLAC__STREAM_DECODER_ERROR_STATUS_MISSING_FRAME) {
+		logit ("Missing frame");
+		return;
+	}
+#endif
 
 	if (status != FLAC__STREAM_DECODER_ERROR_STATUS_LOST_SYNC) {
 		debug ("Aborting due to error");
@@ -455,6 +469,7 @@ static int flac_decode (void *void_data, char *buf, int buf_len,
 			sound_params->fmt = SFMT_S16 | SFMT_LE;
 			break;
 		case 3:
+		case 4:
 			sound_params->fmt = SFMT_S32 | SFMT_LE;
 			break;
 	}

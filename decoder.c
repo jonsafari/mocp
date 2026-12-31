@@ -405,17 +405,6 @@ static char *list_decoder_names (int *decoder_list, int count)
 			lists_strs_replace (names, ix, "vorbis(tremor)");
 	}
 
-	ix = lists_strs_find (names, "ffmpeg");
-	if (ix < lists_strs_size (names)) {
-#if defined(HAVE_FFMPEG)
-			lists_strs_replace (names, ix, "ffmpeg");
-#elif defined(HAVE_LIBAV)
-			lists_strs_replace (names, ix, "ffmpeg(libav)");
-#else
-			lists_strs_replace (names, ix, "ffmpeg/libav");
-#endif
-	}
-
 	result = lists_strs_fmt (names, " %s");
 	lists_strs_free (names);
 
@@ -679,15 +668,16 @@ static void load_preferences ()
 
 static void load_plugins (int debug_info)
 {
+	const char *plugin_dir = env_or_default ("MOCP_PLUGIN_DIR", PLUGIN_DIR);
 	int ix;
 	char *names;
 
 	if (debug_info)
-		printf ("Loading plugins from %s...\n", PLUGIN_DIR);
+		printf ("Loading plugins from %s...\n", plugin_dir);
 	if (lt_dlinit ())
 		fatal ("lt_dlinit() failed: %s", lt_dlerror ());
 
-	if (lt_dlforeachfile (PLUGIN_DIR, &lt_load_plugin, &debug_info))
+	if (lt_dlforeachfile (plugin_dir, &lt_load_plugin, &debug_info))
 		fatal ("Can't load plugins: %s", lt_dlerror ());
 
 	if (plugins_num == 0)

@@ -158,6 +158,7 @@ char *create_file_name (const char *file);
 int get_realtime (struct timespec *ts);
 void sec_to_min (char *buff, const int seconds);
 const char *get_home ();
+const char *env_or_default (const char *name, const char *value);
 void common_cleanup ();
 
 #ifdef __cplusplus
